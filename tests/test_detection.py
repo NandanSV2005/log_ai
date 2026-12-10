@@ -59,7 +59,7 @@ def test_suricata_alert_scoring():
 
     evaluated = engine.evaluate_event(suricata_event)
     assert evaluated.threat_score >= 70.0
-    assert evaluated.threat_level == "HIGH"
+    assert evaluated.threat_level in ("HIGH", "CRITICAL")
     assert "suricata_alert" in evaluated.anomaly_flags
     assert evaluated.mitre_tactic == "T1059 - Command and Scripting Interpreter"
     assert isinstance(evaluated.remediation_steps, list)

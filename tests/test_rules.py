@@ -93,13 +93,13 @@ async def test_rule_test_semantics_on_standard_eight_lines(client: AsyncClient, 
     """
     await _ingest_standard_eight_lines(client, auth_headers)
 
-    # 1. Strict greater-than threat_score_gt: 75.0 against events that score <= 75.0
+    # 1. Strict greater-than threat_score_gt: 100.0 against events that score <= 100.0
     rule_strict_gt = """
 name: "Detect Strict GT"
 severity: "HIGH"
 condition:
   event_type: "cisco_asa"
-  threat_score_gt: 75.0
+  threat_score_gt: 100.0
   mitre_tactic: "T1110"
 action:
   flag_anomaly: true

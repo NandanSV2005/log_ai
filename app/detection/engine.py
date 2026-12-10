@@ -125,137 +125,246 @@ class IsolationForest:
             scores.append(0.5 - s)
         return np.array(scores)
 
-class DecisionNode:
-    def __init__(self, feature=None, threshold=None, left=None, right=None, value=None):
+class XGBoostNode:
+    def __init__(self, feature=None, threshold=None, left=None, right=None, weight=None):
         self.feature = feature
         self.threshold = threshold
         self.left = left
         self.right = right
-        self.value = value
+        self.weight = weight
 
     @property
-    def is_leaf(self):
-        return self.value is not None
+    def is_leaf(self) -> bool:
+        return self.weight is not None
 
-class SimpleDecisionTree:
-    def __init__(self, max_depth: int = 5):
+
+class XGBoostTree:
+    """
+    Pure-NumPy XGBoost-style Regression Tree using second-order Taylor expansion
+    (gradients g, hessians h), L2 leaf regularization (reg_lambda), and min split gain (gamma).
+    """
+    def __init__(self, max_depth: int = 4, reg_lambda: float = 1.0, gamma: float = 0.05, min_child_weight: float = 1.0):
         self.max_depth = max_depth
-        self.root = None
+        self.reg_lambda = reg_lambda
+        self.gamma = gamma
+        self.min_child_weight = min_child_weight
+        self.root: Optional[XGBoostNode] = None
 
-    def fit(self, X: np.ndarray, y: np.ndarray, depth: int = 0):
+    def _leaf_weight(self, g: np.ndarray, h: np.ndarray) -> float:
+        return float(-np.sum(g) / (np.sum(h) + self.reg_lambda))
+
+    def fit(self, X: np.ndarray, g: np.ndarray, h: np.ndarray, depth: int = 0) -> XGBoostNode:
         n_samples, n_features = X.shape
-        unique_labels = np.unique(y)
+        if depth >= self.max_depth or n_samples <= 2 or float(np.sum(h)) < self.min_child_weight:
+            return XGBoostNode(weight=self._leaf_weight(g, h))
 
-        if depth >= self.max_depth or len(unique_labels) == 1 or n_samples <= 2:
-            prob_threat = float(np.mean(y)) if len(y) > 0 else 0.0
-            return DecisionNode(value=prob_threat)
+        G_total = float(np.sum(g))
+        H_total = float(np.sum(h))
+        parent_score = (G_total * G_total) / (H_total + self.reg_lambda)
 
-        feat_idx = random.randint(0, n_features - 1)
-        feat_vals = X[:, feat_idx]
-        thresh = float(np.median(feat_vals))
+        best_gain = 0.0
+        best_feat = None
+        best_thresh = None
+        best_left_mask = None
 
-        left_mask = feat_vals <= thresh
-        right_mask = ~left_mask
+        for feat_idx in range(n_features):
+            col = X[:, feat_idx]
+            # Evaluate candidate quantile thresholds for fast, exact-like split search
+            unique_vals = np.unique(col)
+            if len(unique_vals) <= 1:
+                continue
+            if len(unique_vals) > 16:
+                thresholds = np.quantile(unique_vals, np.linspace(0.1, 0.9, 9))
+            else:
+                thresholds = (unique_vals[:-1] + unique_vals[1:]) * 0.5
 
-        if left_mask.sum() == 0 or right_mask.sum() == 0:
-            prob_threat = float(np.mean(y))
-            return DecisionNode(value=prob_threat)
+            for thresh in thresholds:
+                left_mask = col <= thresh
+                n_left = int(np.sum(left_mask))
+                if n_left == 0 or n_left == n_samples:
+                    continue
+                H_L = float(np.sum(h[left_mask]))
+                H_R = H_total - H_L
+                if H_L < self.min_child_weight or H_R < self.min_child_weight:
+                    continue
+                G_L = float(np.sum(g[left_mask]))
+                G_R = G_total - G_L
 
-        left_child = self.fit(X[left_mask], y[left_mask], depth + 1)
-        right_child = self.fit(X[right_mask], y[right_mask], depth + 1)
+                gain = 0.5 * (
+                    (G_L * G_L) / (H_L + self.reg_lambda)
+                    + (G_R * G_R) / (H_R + self.reg_lambda)
+                    - parent_score
+                ) - self.gamma
 
-        return DecisionNode(feature=feat_idx, threshold=thresh, left=left_child, right=right_child)
+                if gain > best_gain:
+                    best_gain = gain
+                    best_feat = feat_idx
+                    best_thresh = float(thresh)
+                    best_left_mask = left_mask
 
-    def predict_proba_single(self, x: np.ndarray, node: DecisionNode) -> float:
-        if node.is_leaf:
-            return node.value
-        if x[node.feature] <= node.threshold:
-            return self.predict_proba_single(x, node.left)
-        else:
-            return self.predict_proba_single(x, node.right)
+        if best_feat is None or best_left_mask is None:
+            return XGBoostNode(weight=self._leaf_weight(g, h))
 
-class RandomForestClassifier:
-    """Pure Python & NumPy RandomForestClassifier implementation (AppLocker C-DLL safe)."""
-    def __init__(self, n_estimators: int = 10, max_depth: int = 5, random_state=None):
+        right_mask = ~best_left_mask
+        left_child = self.fit(X[best_left_mask], g[best_left_mask], h[best_left_mask], depth + 1)
+        right_child = self.fit(X[right_mask], g[right_mask], h[right_mask], depth + 1)
+        return XGBoostNode(feature=best_feat, threshold=best_thresh, left=left_child, right=right_child)
+
+    def predict_single(self, x: np.ndarray, node: Optional[XGBoostNode] = None) -> float:
+        cur = node or self.root
+        while cur is not None and not cur.is_leaf:
+            if x[cur.feature] <= cur.threshold:
+                cur = cur.left
+            else:
+                cur = cur.right
+        return float(cur.weight) if cur is not None else 0.0
+
+
+class XGBoostClassifier:
+    """Pure Python & NumPy XGBoost-style Gradient Boosted Classifier (AppLocker C-DLL safe)."""
+    def __init__(
+        self,
+        n_estimators: int = 35,
+        learning_rate: float = 0.18,
+        max_depth: int = 4,
+        reg_lambda: float = 1.0,
+        gamma: float = 0.05,
+        random_state=None,
+    ):
         self.n_estimators = n_estimators
+        self.learning_rate = learning_rate
         self.max_depth = max_depth
-        self.trees: List[SimpleDecisionTree] = []
+        self.reg_lambda = reg_lambda
+        self.gamma = gamma
+        self.base_score = 0.0
+        self.trees: List[XGBoostTree] = []
+
+    @staticmethod
+    def _sigmoid(z: np.ndarray) -> np.ndarray:
+        z_clipped = np.clip(z, -20.0, 20.0)
+        return 1.0 / (1.0 + np.exp(-z_clipped))
 
     def fit(self, X: np.ndarray, y: np.ndarray):
-        n_samples = len(X)
+        y_float = y.astype(float)
+        pos_rate = float(np.clip(np.mean(y_float), 1e-4, 1.0 - 1e-4))
+        self.base_score = float(math.log(pos_rate / (1.0 - pos_rate)))
+
+        raw_preds = np.full(len(X), self.base_score, dtype=float)
         self.trees = []
+
         for _ in range(self.n_estimators):
-            indices = np.random.choice(n_samples, size=n_samples, replace=True)
-            tree = SimpleDecisionTree(max_depth=self.max_depth)
-            tree.root = tree.fit(X[indices], y[indices])
+            probs = self._sigmoid(raw_preds)
+            g = probs - y_float
+            h = np.maximum(probs * (1.0 - probs), 1e-6)
+
+            tree = XGBoostTree(
+                max_depth=self.max_depth,
+                reg_lambda=self.reg_lambda,
+                gamma=self.gamma,
+            )
+            tree.root = tree.fit(X, g, h)
             self.trees.append(tree)
+
+            step_preds = np.array([tree.predict_single(x) for x in X], dtype=float)
+            raw_preds += self.learning_rate * step_preds
+
         return self
 
     def predict_proba(self, X: np.ndarray) -> np.ndarray:
         probas = []
         for x in X:
-            if not self.trees:
-                p1 = 0.0
-            else:
-                preds = [t.predict_proba_single(x, t.root) for t in self.trees]
-                p1 = float(np.mean(preds))
+            margin = self.base_score
+            for tree in self.trees:
+                margin += self.learning_rate * tree.predict_single(x)
+            p1 = float(self._sigmoid(np.array([margin]))[0])
             probas.append([1.0 - p1, p1])
         return np.array(probas)
 
 
-def generate_synthetic_training_data(n_samples: int = 600) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+# Backwards-compatible alias if imported directly
+RandomForestClassifier = XGBoostClassifier
+
+
+def generate_synthetic_training_data(n_samples: int = 1200) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Programmatically generates a varied synthetic dataset of telemetry features.
+    Programmatically generates an expanded 1,200-sample synthetic dataset of telemetry features.
     Features: [ip_freq, ip_deny, action_code, sev_code, hour]
-    - 400 Normal baseline sessions
-    - 200 Attack / Anomaly sessions (brute force, off-hours probes, critical exploits)
+    - 700 Normal baseline sessions (business hours + benign overnight healthchecks)
+    - 500 Attack / Anomaly sessions (brute force, port scans, off-hours probes, critical exploits, privesc)
     Returns: (X_all, y_all, X_normal)
     """
     np.random.seed(42)
     random.seed(42)
 
-    n_normal = int(n_samples * 2 / 3)  # 400
-    n_threat = n_samples - n_normal    # 200
+    n_normal = 700
+    n_normal_biz = 580
+    n_normal_night = n_normal - n_normal_biz
 
-    # 1. Normal baseline samples (400)
-    normal_freq = np.random.uniform(1.0, 4.0, size=n_normal)
-    normal_deny = np.random.choice([0.0, 1.0], size=n_normal, p=[0.95, 0.05])
-    normal_action = np.random.choice([0.0, 0.5], size=n_normal, p=[0.85, 0.15])
-    normal_sev = np.random.choice([0.0, 1.0], size=n_normal, p=[0.85, 0.15])
-    normal_hour = np.random.uniform(8.0, 18.0, size=n_normal)  # Business hours
+    # 1a. Normal business-hour traffic (580)
+    nb_freq = np.random.uniform(1.0, 4.0, size=n_normal_biz)
+    nb_deny = np.random.choice([0.0, 1.0], size=n_normal_biz, p=[0.95, 0.05])
+    nb_action = np.random.choice([0.0, 0.5], size=n_normal_biz, p=[0.85, 0.15])
+    nb_sev = np.random.choice([0.0, 1.0], size=n_normal_biz, p=[0.85, 0.15])
+    nb_hour = np.random.uniform(8.0, 18.0, size=n_normal_biz)
 
-    X_normal = np.column_stack([normal_freq, normal_deny, normal_action, normal_sev, normal_hour])
+    # 1b. Benign overnight health checks / cron jobs (120)
+    nn_freq = np.random.uniform(1.0, 2.5, size=n_normal_night)
+    nn_deny = np.zeros(n_normal_night)
+    nn_action = np.zeros(n_normal_night)
+    nn_sev = np.zeros(n_normal_night)
+    nn_hour = np.random.uniform(0.0, 23.0, size=n_normal_night)
 
-    # 2. Threat samples (200)
-    # Brute force (80)
-    bf_freq = np.random.uniform(10.0, 35.0, size=80)
-    bf_deny = np.random.uniform(5.0, 30.0, size=80)
-    bf_action = np.ones(80)
-    bf_sev = np.random.choice([2.0, 3.0], size=80)
-    bf_hour = np.random.uniform(0.0, 23.0, size=80)
+    X_normal = np.vstack([
+        np.column_stack([nb_freq, nb_deny, nb_action, nb_sev, nb_hour]),
+        np.column_stack([nn_freq, nn_deny, nn_action, nn_sev, nn_hour]),
+    ])
 
-    # Off-hours probes (60)
-    oh_freq = np.random.uniform(5.0, 15.0, size=60)
-    oh_deny = np.random.uniform(3.0, 10.0, size=60)
-    oh_action = np.ones(60)
-    oh_sev = np.full(60, 2.0)
-    oh_hour = np.random.uniform(1.0, 5.0, size=60)  # 01:00 to 05:00
+    # 2. Threat samples (500)
+    # 2a. Brute force (150)
+    bf_freq = np.random.uniform(10.0, 38.0, size=150)
+    bf_deny = np.random.uniform(5.0, 32.0, size=150)
+    bf_action = np.ones(150)
+    bf_sev = np.random.choice([2.0, 3.0], size=150)
+    bf_hour = np.random.uniform(0.0, 23.0, size=150)
 
-    # Critical severity exploits (60)
-    ex_freq = np.random.uniform(3.0, 12.0, size=60)
-    ex_deny = np.random.uniform(1.0, 6.0, size=60)
-    ex_action = np.ones(60)
-    ex_sev = np.full(60, 3.0)  # Critical
-    ex_hour = np.random.uniform(0.0, 23.0, size=60)
+    # 2b. Port scans / discovery sweeps (100)
+    ps_freq = np.random.uniform(12.0, 30.0, size=100)
+    ps_deny = np.random.uniform(8.0, 25.0, size=100)
+    ps_action = np.ones(100)
+    ps_sev = np.full(100, 2.0)
+    ps_hour = np.random.uniform(0.0, 23.0, size=100)
+
+    # 2c. Off-hours probes (100)
+    oh_freq = np.random.uniform(5.0, 15.0, size=100)
+    oh_deny = np.random.uniform(3.0, 10.0, size=100)
+    oh_action = np.ones(100)
+    oh_sev = np.full(100, 2.0)
+    oh_hour = np.random.uniform(1.0, 5.0, size=100)
+
+    # 2d. Critical severity exploits / lateral movement (100)
+    ex_freq = np.random.uniform(2.0, 14.0, size=100)
+    ex_deny = np.random.uniform(1.0, 7.0, size=100)
+    ex_action = np.ones(100)
+    ex_sev = np.full(100, 3.0)
+    ex_hour = np.random.uniform(0.0, 23.0, size=100)
+
+    # 2e. Host privilege escalation / sudo (50)
+    pe_freq = np.random.uniform(1.0, 4.0, size=50)
+    pe_deny = np.random.uniform(0.0, 2.0, size=50)
+    pe_action = np.random.choice([0.5, 1.0], size=50)
+    pe_sev = np.random.choice([2.0, 3.0], size=50)
+    pe_hour = np.random.uniform(0.0, 23.0, size=50)
 
     X_threat = np.vstack([
         np.column_stack([bf_freq, bf_deny, bf_action, bf_sev, bf_hour]),
+        np.column_stack([ps_freq, ps_deny, ps_action, ps_sev, ps_hour]),
         np.column_stack([oh_freq, oh_deny, oh_action, oh_sev, oh_hour]),
-        np.column_stack([ex_freq, ex_deny, ex_action, ex_sev, ex_hour])
+        np.column_stack([ex_freq, ex_deny, ex_action, ex_sev, ex_hour]),
+        np.column_stack([pe_freq, pe_deny, pe_action, pe_sev, pe_hour]),
     ])
 
     X_all = np.vstack([X_normal, X_threat])
-    y_all = np.array([0] * n_normal + [1] * n_threat, dtype=int)
+    y_all = np.array([0] * len(X_normal) + [1] * len(X_threat), dtype=int)
 
     return X_all, y_all, X_normal
 
@@ -264,13 +373,14 @@ class MLEnsembleEngine:
     """
     Weighted ML Ensemble Engine combining:
     - IsolationForest: Unsupervised outlier & anomaly scoring.
-    - RandomForestClassifier: Supervised known-threat pattern matching.
+    - XGBoostClassifier: Pure-NumPy second-order gradient boosted threat scoring.
     Includes feature baseline z-score attribution and disk persistence.
     """
     def __init__(self, n_estimators: int = 20):
         self.n_estimators = n_estimators
         self.iso_forest = IsolationForest(n_estimators=n_estimators, random_state=42)
-        self.rf_classifier = RandomForestClassifier(n_estimators=n_estimators, random_state=42)
+        self.xgb_classifier = XGBoostClassifier(n_estimators=35, learning_rate=0.18, max_depth=4, random_state=42)
+        self.rf_classifier = self.xgb_classifier  # Alias for backwards compatibility
         self.is_fitted = False
 
         self.feature_means: List[float] = [2.1, 0.05, 0.08, 0.15, 13.0]
@@ -280,33 +390,37 @@ class MLEnsembleEngine:
 
     def _init_baseline_models(self):
         """
-        Loads baseline parameters from data/models/ml_baseline.json if persisted;
-        otherwise fits models on 600-sample synthetic dataset and saves parameters to disk.
+        Loads baseline parameters from data/models/ml_baseline.json if persisted and fits
+        ensemble trees on the synthetic dataset; otherwise trains and persists baseline.
         """
         if MODEL_SAVE_PATH.exists():
             try:
                 with open(MODEL_SAVE_PATH, "r") as f:
                     data = json.load(f)
-                self.feature_means = data.get("feature_means", self.feature_means)
-                self.feature_stds = data.get("feature_stds", self.feature_stds)
-                self.is_fitted = True
-                logger.info(
-                    "Loaded persisted ML baseline parameters from %s (synthetic n=%d)",
-                    MODEL_SAVE_PATH,
-                    data.get("synthetic_samples", 600)
-                )
+                if data.get("model_type") == "xgboost_isolation_ensemble" and data.get("synthetic_samples", 0) >= 1200:
+                    self.feature_means = data.get("feature_means", self.feature_means)
+                    self.feature_stds = data.get("feature_stds", self.feature_stds)
+                    X_all, y_all, _ = generate_synthetic_training_data(n_samples=1200)
+                    self.iso_forest.fit(X_all)
+                    self.xgb_classifier.fit(X_all, y_all)
+                    self.is_fitted = True
+                    logger.info(
+                        "Loaded persisted XGBoost + IsolationForest baseline from %s (n=%d)",
+                        MODEL_SAVE_PATH,
+                        data.get("synthetic_samples", 1200),
+                    )
+                    return
             except Exception as e:
                 logger.warning("Failed to load model from %s (%s). Re-training...", MODEL_SAVE_PATH, e)
-                self._train_and_persist_models()
-        else:
-            self._train_and_persist_models()
+
+        self._train_and_persist_models()
 
     def _train_and_persist_models(self):
-        """Generates synthetic dataset (n=600), fits ensemble, computes baseline means/stds, and persists to disk."""
-        X_all, y_all, X_normal = generate_synthetic_training_data(n_samples=600)
+        """Generates expanded synthetic dataset (n=1200), fits XGBoost + IsolationForest, and persists baseline."""
+        X_all, y_all, X_normal = generate_synthetic_training_data(n_samples=1200)
 
         self.iso_forest.fit(X_all)
-        self.rf_classifier.fit(X_all, y_all)
+        self.xgb_classifier.fit(X_all, y_all)
 
         self.feature_means = [float(m) for m in np.mean(X_normal, axis=0)]
         self.feature_stds = [float(max(s, 0.01)) for s in np.std(X_normal, axis=0)]
@@ -314,7 +428,8 @@ class MLEnsembleEngine:
 
         MODEL_SAVE_PATH.parent.mkdir(parents=True, exist_ok=True)
         model_payload = {
-            "version": "1.0",
+            "version": "2.0",
+            "model_type": "xgboost_isolation_ensemble",
             "synthetic_samples": len(X_all),
             "feature_names": FEATURE_NAMES,
             "feature_means": self.feature_means,
@@ -325,7 +440,7 @@ class MLEnsembleEngine:
         try:
             with open(MODEL_SAVE_PATH, "w") as f:
                 json.dump(model_payload, f, indent=2)
-            logger.info("Fitted and persisted ML ensemble baseline to %s", MODEL_SAVE_PATH)
+            logger.info("Fitted and persisted XGBoost + IsolationForest baseline to %s", MODEL_SAVE_PATH)
         except Exception as e:
             logger.warning("Could not persist model state to disk: %s", e)
 
@@ -335,8 +450,8 @@ class MLEnsembleEngine:
             raw_if_score = float(self.iso_forest.decision_function(X)[0])
             if_score = max(0.0, min(100.0, (0.2 - raw_if_score) * 100.0))
 
-            rf_score = float(self.rf_classifier.predict_proba(X)[0][1]) * 100.0
-            ensemble_score = (0.5 * rf_score) + (0.5 * if_score)
+            xgb_score = float(self.xgb_classifier.predict_proba(X)[0][1]) * 100.0
+            ensemble_score = (0.65 * xgb_score) + (0.35 * if_score)
             return float(np.clip(ensemble_score, 0.0, 100.0))
         except Exception:
             return 15.0

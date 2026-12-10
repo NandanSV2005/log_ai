@@ -47,7 +47,7 @@ def test_model_persistence_across_process_restarts():
     with open(MODEL_SAVE_PATH, "r") as f:
         data = json.load(f)
 
-    assert data["synthetic_samples"] == 600
+    assert data["synthetic_samples"] == 1200
     assert "feature_means" in data
     assert "feature_stds" in data
 
