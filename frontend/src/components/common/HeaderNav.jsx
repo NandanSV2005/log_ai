@@ -253,6 +253,20 @@ export function HeaderNav({ airGapped, setAirGapped, pollingInterval }) {
           </NavLink>
 
           <NavLink
+            to="/solutions"
+            className={({ isActive }) =>
+              `flex items-center gap-2 px-4 py-2 rounded-md transition-all whitespace-nowrap touch-target ${
+                isActive
+                  ? 'bg-surface-container text-primary border border-border-muted shadow-sm font-bold'
+                  : 'text-text-muted hover:text-text-primary hover:bg-surface-hover'
+              }`
+            }
+          >
+            <span className="material-symbols-outlined text-lg">build_circle</span>
+            <span>Solution</span>
+          </NavLink>
+
+          <NavLink
             to="/settings"
             className={({ isActive }) =>
               `flex items-center gap-2 px-4 py-2 rounded-md transition-all whitespace-nowrap touch-target ${
@@ -361,6 +375,21 @@ export function HeaderNav({ airGapped, setAirGapped, pollingInterval }) {
             >
               <span className="material-symbols-outlined text-xl">terminal</span>
               <span>Rule Studio</span>
+            </NavLink>
+
+            <NavLink
+              to="/solutions"
+              onClick={closeMobileMenu}
+              className={({ isActive }) =>
+                `flex items-center gap-3 p-3 rounded-xl border transition-all touch-target ${
+                  isActive
+                    ? 'bg-surface-container text-primary border-primary font-bold'
+                    : 'bg-surface-dim text-text-muted border-border-muted hover:text-text-primary'
+                }`
+              }
+            >
+              <span className="material-symbols-outlined text-xl">build_circle</span>
+              <span>Solution</span>
             </NavLink>
 
             <NavLink

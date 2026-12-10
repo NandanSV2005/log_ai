@@ -55,6 +55,14 @@ export function CommandPalette({ isOpen, onClose, airGapped, setAirGapped }) {
         action: () => navigate('/rule-studio'),
       },
       {
+        id: 'nav-solutions',
+        group: 'Navigation',
+        label: 'Threat Solutions & Remediation Studio',
+        hint: '/solutions',
+        icon: 'build_circle',
+        action: () => navigate('/solutions'),
+      },
+      {
         id: 'nav-settings',
         group: 'Navigation',
         label: 'System Settings & Polling',

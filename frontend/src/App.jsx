@@ -16,6 +16,7 @@ import { InvestigationReportPage } from './pages/InvestigationReportPage';
 import { EventDetailPage } from './pages/EventDetailPage';
 import { StreamDetailPage } from './pages/StreamDetailPage';
 import { RuleStudioPage } from './pages/RuleStudioPage';
+import { SolutionsPage } from './pages/SolutionsPage';
 import { ThreatIntelPage } from './pages/ThreatIntelPage';
 import { SettingsPage } from './pages/SettingsPage';
 
@@ -144,6 +145,14 @@ export default function App() {
             element={
               <ProtectedRoute>
                 <RuleStudioPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/solutions"
+            element={
+              <ProtectedRoute>
+                <SolutionsPage />
               </ProtectedRoute>
             }
           />

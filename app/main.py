@@ -162,6 +162,10 @@ async def get_investigation_detail_ui(incident_id: str):
 async def get_rule_studio_ui():
     return serve_spa_page()
 
+@app.get("/solutions", response_class=FileResponse, tags=["Solutions UI"])
+async def get_solutions_ui():
+    return serve_spa_page()
+
 @app.get("/threat-intel", response_class=FileResponse, tags=["Threat Intel UI"])
 async def get_threat_intel_ui():
     return serve_spa_page()
