@@ -621,13 +621,13 @@ export function SolutionsPage() {
 
             {/* 3. Copy-Ready Vendor Fix Commands */}
             <div className="glass-panel p-5 sm:p-6 rounded-2xl border border-border-muted shadow-xl space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border-muted pb-3">
+              <div className="flex flex-col gap-3 border-b border-border-muted pb-3.5">
                 <div className="font-mono text-xs font-bold text-text-primary uppercase tracking-wider flex items-center gap-2">
                   <span className="material-symbols-outlined text-primary text-base">terminal</span>
                   <span>Copy-Ready Containment Commands</span>
                 </div>
 
-                <div className="soc-segmented" role="tablist" aria-label="Select vendor CLI format">
+                <div className="soc-segmented self-start" role="tablist" aria-label="Select vendor CLI format">
                   {VENDOR_TABS.map((v) => (
                     <button
                       key={v.id}
@@ -636,7 +636,7 @@ export function SolutionsPage() {
                       aria-selected={selectedVendor === v.id}
                       data-active={selectedVendor === v.id}
                       onClick={() => setSelectedVendor(v.id)}
-                      className="soc-segmented-item text-[10px]"
+                      className="soc-segmented-item !text-[10px] !px-3 !py-1.5 whitespace-nowrap"
                     >
                       {v.label}
                     </button>
